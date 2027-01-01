@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Island Survival Simulation</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
+    body { background: #0f172a; color: #f1f5f9; padding: 16px; }
+    .container { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .card { background: #1e293b; border-radius: 12px; padding: 16px; border: 1px solid #334155; }
+    h1 { font-size: 1.4rem; margin-bottom: 4px; color: #38bdf8; }
+    h2 { font-size: 1.05rem; margin-bottom: 10px; color: #e2e8f0; }
+    .stats-row { display: flex; gap: 12px; flex-wrap: wrap; font-size: 0.9rem; color: #cbd5e1; }
+    .badge { background: #334155; padding: 4px 10px; border-radius: 20px; }
+    canvas { width: 100%; max-width: 400px; height: auto; aspect-ratio: 1 / 1; background: #0ea5e9; border-radius: 10px; display: block; margin: 0 auto; border: 3px solid #334155; }
+    .survivors-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .survivor { background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; }
+    .survivor-name { font-weight: bold; font-size: 1rem; margin-bottom: 6px; color: #fbbf24; }
+    .bar-wrap { margin-bottom: 4px; font-size: 0.78rem; }
+    .bar-bg { background: #334155; height: 6px; border-radius: 4px; overflow: hidden; margin-top: 2px; }
+    .bar-fill { height: 100%; border-radius: 4px; }
+    .logs { max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+    .log-item { background: #0f172a; padding: 8px 12px; border-radius: 6px; font-size: 0.85rem; border-left: 3px solid #38bdf8; }
+    .god-controls { display: flex; flex-direction: column; gap: 10px; }
+    .god-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    input, select, button { padding: 8px 12px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 0.9rem; }
+    input { flex: 1; min-width: 160px; }
+    button { background: #0284c7; border: none; font-weight: 600; cursor: pointer; }
+    button:hover { background: #0369a1; }
+    button.btn-warn { background: #d97706; }
+    button.btn-success { background: #059669; }
+    .status { font-size: 0.8rem; color: #94a3b8; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>🏝️ Island Survival Simulation</h1>
+      <div class="stats-row" id="worldInfo">
+        <span class="badge">⏳ Tick: -</span>
+        <span class="badge">🌤️ Weather: -</span>
+        <span class="badge">🍎 Food: -</span>
+        <span class="badge">💧 Water: -</span>
+        <span class="badge">🪵 Wood: -</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>🗺️ Island Map</h2>
+      <canvas id="islandCanvas" width="400" height="400"></canvas>
+    </div>
+
+    <div class="card">
+      <h2>👥 Survivors</h2>
+      <div class="survivors-grid" id="survivorsGrid">Loading...</div>
+    </div>
+
+    <div class="card">
+      <h2>⚡ God Control Panel</h2>
+      <div class="god-controls">
+        <div class="god-row">
+          <input type="text" id="whisperInput" placeholder="Whisper a message or inject a rule..." />
+          <button onclick="sendGodCommand('whisper', document.getElementById('whisperInput').value)">Send</button>
+        </div>
+        <div class="god-row">
+          <button class="btn-warn" onclick="sendGodCommand('weather', 'Heavy Storm')">⛈️ Trigger Storm</button>
+          <button class="btn-success" onclick="sendGodCommand('supply_drop', 'Food +20, Water +20')">📦 Drop Supplies</button>
+          <button onclick="sendGodCommand('weather', 'Sunny')">☀️ Clear Weather</button>
+        </div>
+        <div class="status" id="godStatus"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>📜 Event Logs</h2>
+      <div class="logs" id="eventLogs">Loading...</div>
+    </div>
+  </div>
+
+  <script>
+    // ဒီနေရာမှာ Supabase URL နဲ့ Publishable Key ကို ထည့်ပါ
+    const SUPABASE_URL = "https://bdedgalhpyrbyxkufdtg.supabase.co";
+    const SUPABASE_KEY = "YOUR_PUBLISHABLE_KEY_HERE";
+
+    const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    const canvas = document.getElementById('islandCanvas');
+    const ctx = canvas.getContext('2d');
+
+    function drawIsland(survivors) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // Ocean
+      ctx.fillStyle = '#0284c7';
+      ctx.fillRect(0, 0, 400, 400);
+      // Sand beach
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.arc(200, 200, 165, 0, Math.PI * 2);
+      ctx.fill();
+      // Grass land
+      ctx.fillStyle = '#22c55e';
+      ctx.beginPath();
+      ctx.arc(200, 200, 140, 0, Math.PI * 2);
+      ctx.fill();
+      // Small forest center
+      ctx.fillStyle = '#15803d';
+      ctx.beginPath();
+      ctx.arc(200, 180, 50, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Grid lines
+      ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 400; i += 40) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 400); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(400, i); ctx.stroke();
+      }
+
+      // Draw Survivors
+      const colors = { Aung: '#ef4444', Su: '#a855f7', Kyaw: '#3b82f6' };
+      (survivors || []).forEach((s, idx) => {
+        const x = ((s.x ?? (3 + idx * 2)) % 10) * 40 + 20;
+        const y = ((s.y ?? (4 + idx)) % 10) * 40 + 20;
+        ctx.fillStyle = colors[s.name] || '#f97316';
+        ctx.beginPath();
+        ctx.arc(x, y, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(s.name || 'S', x, y - 16);
+      });
+    }
+
+    function renderBar(label, value, color) {
+      const v = Math.max(0, Math.min(100, Number(value) || 0));
+      return `
+        <div class="bar-wrap">
+          <span>${label}: ${v}%</span>
+          <div class="bar-bg"><div class="bar-fill" style="width:${v}%; background:${color};"></div></div>
+        </div>`;
+    }
+
+    async function loadDashboard() {
+      const { data: world } = await db.from('world_state').select('*').eq('id', 1).single();
+      if (world) {
+        const r = world.resources || {};
+        document.getElementById('worldInfo').innerHTML = `
+          <span class="badge">⏳ Tick: ${world.tick ?? 0}</span>
+          <span class="badge">🌤️ Weather: ${world.weather ?? 'Sunny'}</span>
+          <span class="badge">🍎 Food: ${r.food ?? 0}</span>
+          <span class="badge">💧 Water: ${r.water ?? 0}</span>
+          <span class="badge">🪵 Wood: ${r.wood ?? 0}</span>
+        `;
+
+        const survivors = world.survivors || [];
+        drawIsland(survivors);
+
+        document.getElementById('survivorsGrid').innerHTML = survivors.map(s => `
+          <div class="survivor">
+            <div class="survivor-name">${s.name} — <span style="font-size:0.8rem; color:#94a3b8;">${s.action || 'Idle'}</span></div>
+            ${renderBar('HP', s.hp, '#22c55e')}
+            ${renderBar('Hunger', s.hunger, '#f97316')}
+            ${renderBar('Thirst', s.thirst, '#38bdf8')}
+            ${renderBar('Energy', s.energy, '#eab308')}
+            ${renderBar('Morale', s.morale, '#a855f7')}
+          </div>
+        `).join('');
+      }
+
+      const { data: logs } = await db.from('event_logs').select('*').order('id', { ascending: false }).limit(20);
+      if (logs) {
+        document.getElementById('eventLogs').innerHTML = logs.map(l => `
+          <div class="log-item"><strong>[Tick ${l.tick}]</strong> ${l.message}</div>
+        `).join('');
+      }
+    }
+
+    async function sendGodCommand(type, payload) {
+      if (!payload || !payload.trim()) return;
+      const status = document.getElementById('godStatus');
+      status.textContent = 'Sending command...';
+      const { error } = await db.from('god_commands').insert([{
+        command_type: type,
+        payload: payload.trim(),
+        processed: false
+      }]);
+      if (error) {
+        status.textContent = 'Error: ' + error.message;
+      } else {
+        status.textContent = `✅ Sent "${type}: ${payload}" (Will apply on next tick)`;
+        document.getElementById('whisperInput').value = '';
+      }
+    }
+
+    loadDashboard();
+    setInterval(loadDashboard, 15000); // ၁၅ စက္ကန့်တစ်ခါ Auto Refresh
+  </script>
+</body>
+</html>
