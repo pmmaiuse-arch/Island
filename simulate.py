@@ -1,113 +1,119 @@
-import os, json, requests
+import json
+import os
 from google import genai
+import requests
 
-SUPABASE_URL = os.environ["SUPABASE_URL"]
-SUPABASE_KEY = os.environ["SUPABASE_KEY"] # service_role key ကိုသုံးပါ
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+SUPABASE_URL = os.environ.get("SUPABASE_URL")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
 
-HEADERS = {
+headers = {
     "apikey": SUPABASE_KEY,
     "Authorization": f"Bearer {SUPABASE_KEY}",
     "Content-Type": "application/json",
-    "Prefer": "return=representation"
+    "Prefer": "return=representation",
 }
 
-INITIAL_PEOPLE = [
-    {"id": "aung", "name": "ကိုအောင်", "role": "Engineer", "emoji": "🧔🏻", "zone": "A4", "health": 91, "hunger": 34, "thirst": 25, "energy": 82, "stress": 22, "morale": 76, "action": "စခန်းကို စစ်ဆေးနေသည်", "status": "HEALTHY"},
-    {"id": "su", "name": "မစု", "role": "Doctor", "emoji": "👩🏻‍⚕️", "zone": "A4", "health": 96, "hunger": 29, "thirst": 22, "energy": 88, "stress": 18, "morale": 82, "action": "ကျန်းမာရေး စစ်ဆေးနေသည်", "status": "HEALTHY"},
-    {"id": "kyaw", "name": "ကိုကျော်", "role": "Strategist", "emoji": "🧑🏻", "zone": "A4", "health": 89, "hunger": 38, "thirst": 31, "energy": 76, "stress": 28, "morale": 68, "action": "ကမ်းခြေတစ်ဝိုက် ကြည့်ရှုနေသည်", "status": "HEALTHY"}
-]
 
-INITIAL_REL = {
-    "aung-su": {"trust": 65, "suspicion": 12},
-    "su-aung": {"trust": 72, "suspicion": 8},
-    "aung-kyaw": {"trust": 42, "suspicion": 45},
-    "kyaw-aung": {"trust": 38, "suspicion": 52},
-    "su-kyaw": {"trust": 48, "suspicion": 26},
-    "kyaw-su": {"trust": 51, "suspicion": 30}
-}
+def get_world_state():
+  url = f"{SUPABASE_URL}/rest/v1/world_state?id=eq.1"
+  res = requests.get(url, headers=headers)
+  res.raise_for_status()
+  data = res.json()
+  return data[0] if data else None
 
-def get_or_init_state():
-    r = requests.get(f"{SUPABASE_URL}/rest/v1/world_state?id=eq.1", headers=HEADERS)
-    data = r.json()
-    if not data:
-        init = {
-            "id": 1, "day": 1, "minute": 360, "weather": "Clear", "shelter": 18,
-            "resources": {"food": 12, "water": 18, "wood": 9, "leaves": 7, "medicine": 2, "tools": 1},
-            "known_zones": ["A4", "A5", "B4"],
-            "people": INITIAL_PEOPLE,
-            "relationships": INITIAL_REL,
-            "god_rules": []
-        }
-        requests.post(f"{SUPABASE_URL}/rest/v1/world_state", headers=HEADERS, json=init)
-        return init
-    return data[0]
 
-def get_pending_commands():
-    r = requests.get(f"{SUPABASE_URL}/rest/v1/god_commands?processed=eq.false", headers=HEADERS)
-    return r.json()
+def get_pending_god_commands():
+  url = f"{SUPABASE_URL}/rest/v1/god_commands?processed=eq.false&order=created_at.asc"
+  res = requests.get(url, headers=headers)
+  res.raise_for_status()
+  return res.json()
 
-def mark_commands_done(cmds):
-    for c in cmds:
-        requests.patch(f"{SUPABASE_URL}/rest/v1/god_commands?id=eq.{c['id']}", headers=HEADERS, json={"processed": True})
+
+def mark_commands_processed(command_ids):
+  for cid in command_ids:
+    url = f"{SUPABASE_URL}/rest/v1/god_commands?id=eq.{cid}"
+    requests.patch(url, headers=headers, json={"processed": True})
+
+
+def update_world_state(new_state):
+  url = f"{SUPABASE_URL}/rest/v1/world_state?id=eq.1"
+  res = requests.patch(url, headers=headers, json=new_state)
+  res.raise_for_status()
+
+
+def add_event_log(tick, message, event_type="simulation"):
+  url = f"{SUPABASE_URL}/rest/v1/event_logs"
+  payload = {"tick": tick, "message": message, "event_type": event_type}
+  requests.post(url, headers=headers, json=payload)
+
 
 def main():
-    state = get_or_init_state()
-    cmds = get_pending_commands()
-    cmd_texts = [f"{c['command_type']}: {c['payload']}" for c in cmds]
+  world = get_world_state()
+  if not world:
+    print("World state not found!")
+    return
 
-    # ၁ Tick = AI ကမ္ဘာ ၁ နာရီ (၆၀ မိနစ်)
-    new_minute = state["minute"] + 60
-    new_day = (new_minute // 1440) + 1
-    time_str = f"{(new_minute // 60) % 24:02d}:00"
+  commands = get_pending_god_commands()
+  commands_text = (
+      "\n".join([f"- {c['command_type']}: {c['payload']}" for c in commands])
+      if commands
+      else "None"
+  )
 
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    prompt = f"""
-You are the simulation engine for an autonomous island survival world in Burmese (Myanmar language).
-Advance the simulation by 1 hour.
-Current State:
-Day: {new_day}, Time: {time_str}, Weather: {state['weather']}, Shelter: {state['shelter']}%
-Resources: {json.dumps(state['resources'])}
-People: {json.dumps(state['people'], ensure_ascii=False)}
-God Rules: {json.dumps(state['god_rules'], ensure_ascii=False)}
-New God Commands/Events: {json.dumps(cmd_texts, ensure_ascii=False)}
+  current_tick = world.get("tick", 0) + 1
+  survivors = world.get("survivors", [])
+  weather = world.get("weather", "Sunny")
+  resources = world.get("resources", {})
 
-Return ONLY valid JSON with this exact structure (no markdown, no explanation):
+  prompt = f"""
+You are the simulation engine for an autonomous Island Survival Simulation.
+Current Tick (1 tick = 1 hour): {current_tick}
+Current Weather: {weather}
+Resources: {json.dumps(resources)}
+Survivors: {json.dumps(survivors)}
+God Commands to apply this tick:
+{commands_text}
+
+Simulate the next 1 hour on the island. Update each survivor's stats (hp, hunger, thirst, energy, stress, morale, x, y, action). Apply any god commands. Keep hunger/thirst increasing gradually over time unless they eat/drink.
+Return ONLY valid JSON with this exact structure (no markdown code blocks, just raw JSON):
 {{
-  "weather": "Clear" or "Rain" or "Storm",
-  "shelter": 0-100 integer,
-  "resources": {{"food": int, "water": int, "wood": int, "leaves": int, "medicine": int, "tools": int}},
-  "people": [ same 3 objects updated with realistic health/hunger/thirst/energy/stress/morale/action/status/zone ],
-  "logs": [ {{"tag": "SURVIVAL|DIALOGUE|CAMP|MYSTERY|WEATHER|GOD", "message": "Burmese text"}} ]
+  "weather": "string",
+  "resources": {{ "food": int, "water": int, "wood": int }},
+  "survivors": [ ...updated survivor objects... ],
+  "events": [ "short Burmese description of what happened this hour" ]
 }}
 """
-    res = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-    raw = res.text.strip().removeprefix("```json").removesuffix("```").strip()
-    out = json.loads(raw)
 
-    # Rule အသစ်ပါရင် ထည့်သိမ်း
-    god_rules = state["god_rules"]
-    for c in cmds:
-        if c["command_type"] == "rule":
-            god_rules.append(c["payload"])
-    if cmds:
-        mark_commands_done(cmds)
+  client = genai.Client(api_key=GEMINI_API_KEY)
+  response = client.models.generate_content(
+      model="gemini-3.5-flash-lite",
+      contents=prompt,
+  )
 
-    updated = {
-        "day": new_day,
-        "minute": new_minute,
-        "weather": out.get("weather", state["weather"]),
-        "shelter": out.get("shelter", state["shelter"]),
-        "resources": out.get("resources", state["resources"]),
-        "people": out.get("people", state["people"]),
-        "god_rules": god_rules
-    }
-    requests.patch(f"{SUPABASE_URL}/rest/v1/world_state?id=eq.1", headers=HEADERS, json=updated)
+  text = response.text.strip()
+  if text.startswith("```"):
+    text = text.split("\n", 1)[1]
+    if text.endswith("```"):
+      text = text.rsplit("```", 1)[0]
+  result = json.loads(text.strip())
 
-    for l in out.get("logs", []):
-        requests.post(f"{SUPABASE_URL}/rest/v1/event_logs", headers=HEADERS, json={
-            "day": new_day, "time_str": time_str, "tag": l.get("tag", "OBSERVATION"), "message": l.get("message", "")
-        })
+  new_state = {
+      "tick": current_tick,
+      "weather": result.get("weather", weather),
+      "resources": result.get("resources", resources),
+      "survivors": result.get("survivors", survivors),
+  }
+  update_world_state(new_state)
+
+  for ev in result.get("events", []):
+    add_event_log(current_tick, ev, "simulation")
+
+  if commands:
+    mark_commands_processed([c["id"] for c in commands])
+
+  print(f"Tick {current_tick} completed successfully!")
+
 
 if __name__ == "__main__":
-    main()
+  main()
